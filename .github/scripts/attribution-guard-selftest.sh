@@ -9,6 +9,8 @@ W=$(mktemp -d) || exit 2
 trap 'rm -rf "$W"' EXIT
 cd "$W" && git init -q . || exit 2
 
+# The persona list is non-public in real runs (an Actions secret). Here it is invented, so this file carries no real persona.
+export PERSONA_LIST=$'Zorblat\nPebble\nzq-zorblat'
 JN='Jordan Allen Lewis'; JE='42820601+jordanallenlewis@users.noreply.github.com'
 TREE=$(git hash-object -t tree -w /dev/null)
 # marker strings are assembled from parts so this file itself carries none of them
@@ -132,6 +134,64 @@ for nm in Agency "Reagent Smith" "Abbott Botha" "Sai Kumar" "Tai Mai"; do
   H=$(mk "ok" "$BASE" "$nm" "$JE" "$nm" "$JE"); run "push: name $nm (must pass)" 0 push "$BASE" "$H"
   pr "PR by someone else: author name $nm (must pass)" 0 "$(mk "ok" "$BASE" "$nm" "$JE" "$nm" "$JE")" "t" "b" someone
 done
+
+echo "== persona names and agent ids (invented list: Zorblat, Pebble, zq-zorblat) =="
+mkf() { # path content parent -> sha of a commit that adds the file
+  local b t; b=$(printf '%s\n' "$2" | git hash-object -w --stdin) || return 1
+  t=$(printf '100644 blob %s\t%s\n' "$b" "$1" | git mktree) || return 1
+  TREE=$t mk "add file" "$3"
+}
+fcase() { # name want content   (pull_request, then the same file as a push)
+  local h; h=$(mkf x.mjs "$3" "$BASE")
+  pr "$1" "$2" "$h"; run "$1 [push]" "$2" push "$BASE" "$h"
+}
+# fails: each attribution context, in a file
+fcase "persona: (Name, date, issue) comment" 1 "// rule text (Zorblat, 2026-12-02, site#127)"
+fcase "persona: credit line 'Name:'" 1 "# Zorblat: asked for this"
+fcase "persona: indented comment credit 'Name:'" 1 "   * Zorblat: reviewed"
+fcase "persona: 'by Name'" 1 "// changed by Zorblat last week"
+fcase "persona: capital 'By Name'" 1 "By Zorblat, for the launch"
+fcase "persona: trailing sign-off" 1 "thanks -- Zorblat"
+fcase "persona: agent id anywhere" 1 "route to zq-zorblat for review"
+fcase "persona: agent id is case-blind" 1 "ZQ-Zorblat owns it"
+fcase "persona: second list entry in context" 1 "// (Pebble, 2026-12-02, site#1)"
+# passes: the same words as ordinary prose, or names outside a context
+fcase "persona word: lowercase prose" 0 "a pebble on the beach, and a zorblat of data"
+fcase "persona word: 'sorted by pebble size'" 0 "sort the rows by pebble size"
+fcase "persona word: capitalised noun, no context" 0 "Pebble Beach is a golf course; Pebble games"
+fcase "persona word: sentence start" 0 "Pebble counts are cached"
+fcase "persona word: name inside a longer word" 0 "const Pebbleton = 1; // by Pebbleton"
+fcase "persona word: lowercase date paren" 0 "(pebble, 2026-12-02) is a tuple"
+fcase "persona word: name then prose, no colon" 0 "Pebble is a word here"
+fcase "persona word: id-like text that is not the id" 0 "zq-zorblatish and xzq-zorblat are other tokens"
+# a line that is only in the base (not added by the change) is not judged
+OLDF=$(mkf old.mjs "// (Zorblat, 2026-12-02, site#127)" "$BASE"); NEWF=$(mkf old.mjs "// (Zorblat, 2026-12-02, site#127)"$'\n'"// fine" "$OLDF")
+run "persona: untouched old line is not an added line" 0 pull_request "$OLDF" "$NEWF"
+run "persona: push of an untouched old line passes" 0 push "$OLDF" "$NEWF"
+# title, body and commit message
+msgcase "persona: commit message (Name, date)" "fix (Zorblat, 2026-12-02)" 1
+msgcase "persona: commit message 'by Name'" "reviewed by Zorblat" 1
+msgcase "persona: commit message prose passes" "sort by pebble size" 0
+pr "persona: title" 1 "$(mk Docs "$BASE")" "Fix by Zorblat"
+pr "persona: body" 1 "$(mk Docs "$BASE")" "ok" "line one"$'\n'"Zorblat: line two"
+pr "persona: title and body prose pass" 0 "$(mk Docs "$BASE")" "Pebble sizes by pebble weight" "A Pebble is small"
+# the output names file:line and never the name
+H=$(mkf x.mjs "// (Zorblat, 2026-12-02, site#127)" "$BASE"); pr "persona: finding output (setup)" 1 "$H"
+if grep -qi "zorblat" "$W/out.txt" || ! grep -q "x.mjs:1 " "$W/out.txt"; then echo "FAIL persona: output must name file:line and never the name"; sed 's/^/     | /' "$W/out.txt"; failn=$((failn+1)); else echo "ok   persona: output names file:line, never the name"; pass=$((pass+1)); fi
+# a bad list entry is an error, and it is not echoed
+PERSONA_LIST=$'Zorblat\nbad;entry' run "persona: malformed list entry dies" 2 pull_request "$BASE" "$(mk x "$BASE")"
+grep -q "bad;entry" "$W/out.txt" && { echo "FAIL persona: malformed entry was echoed"; failn=$((failn+1)); } || { echo "ok   persona: malformed entry not echoed"; pass=$((pass+1)); }
+
+echo "== persona list missing =="
+H=$(mk "clean" "$BASE")
+PERSONA_LIST= run "list missing, pull request from this repository: dies" 2 pull_request "$BASE" "$H"
+PERSONA_LIST=$' \n ,' run "list blank, pull request from this repository: dies" 2 pull_request "$BASE" "$H"
+PERSONA_LIST= run "list missing, push: dies" 2 push "$BASE" "$H"
+PERSONA_LIST= IS_FORK=false run "list missing, IS_FORK=false: dies" 2 pull_request "$BASE" "$H"
+PERSONA_LIST= IS_FORK=true run "list missing, fork pull request: passes with a warning" 0 pull_request "$BASE" "$H"
+grep -q "::warning::attribution-guard: persona list unavailable" "$W/out.txt" && { echo "ok   fork pull request: warning printed"; pass=$((pass+1)); } || { echo "FAIL fork pull request: no warning"; failn=$((failn+1)); }
+PERSONA_LIST= IS_FORK=true run "list missing, fork pull request, other markers still fail" 1 pull_request "$BASE" "$(mk "x"$'\n\n'"$CS: abc" "$BASE")"
+PERSONA_LIST= run "list missing, dependabot pull request: passes" 0 pull_request "$BASE" "$(mk Bump "$BASE" "dependabot[bot]" "49699333+dependabot[bot]@users.noreply.github.com" "GitHub" "noreply@github.com")" "Bump x" "" "dependabot[bot]" "dependabot/npm/x"
 
 echo "== fail closed =="
 H=$(mk "x"$'\n\n'"$CS: abc" "$BASE")
