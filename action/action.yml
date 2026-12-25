@@ -167,14 +167,12 @@ runs:
         SEALMARK_COMMENT_FILE: ${{ steps.run.outputs.comment }}
       run: node "${{ github.action_path }}/post-comment.mjs"
 
-    # pin to a commit SHA before relying on this; no network was available to resolve one when this was written
-    - uses: github/codeql-action/upload-sarif@v3
+    - uses: github/codeql-action/upload-sarif@107d1bed955603d0450c957e04541fd3660ec063 # v3.39.7
       if: always() && inputs.upload-sarif == 'true' && steps.run.outputs.sarif != ''
       with:
         sarif_file: ${{ steps.run.outputs.sarif }}
 
-    # pin to a commit SHA before relying on this; no network was available to resolve one when this was written
-    - uses: actions/upload-artifact@v4
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       if: always() && inputs.artifact == 'true'
       with:
         name: sealmark-report

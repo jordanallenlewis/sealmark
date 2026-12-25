@@ -258,7 +258,7 @@ The job fails exactly when the CLI does: the step exits with Sealmark's own code
 No network and no GitHub runner were available when this was written.
 
 - The `upload-sarif` step, the `security-events: write` permission and the private-repository requirement are as GitHub documents them, not tested here.
-- `codeql-action/upload-sarif@v3` and `upload-artifact@v4` are tags, not commit SHAs, because a SHA cannot be looked up offline and must not be invented. Pin both before relying on the action (an owner action: it needs network access to resolve the SHAs). `setup-node` uses the SHA the CLI workflow already uses.
+- `setup-node`, `codeql-action/upload-sarif` and `upload-artifact` are pinned to full commit SHAs with the version in a comment; `setup-node` uses the SHA the CLI workflow already uses. The pinned `upload-sarif` and `upload-artifact` steps have not run on a GitHub runner from this repository.
 - The PR comment is tested against a stand-in for the GitHub REST API (`cli/src/test/action.comment.test.ts`), not on a real pull request, and the badge job above has not run on GitHub.
 - `run.mjs` is tested locally against the toy servers through `SEALMARK_ACTION_BIN` (the tests in `cli/src/test/action.test.ts`), not through `npx` and not on Windows (it calls npm's `npx-cli.js` there, since Node cannot spawn `npx.cmd` without a shell).
 - `--format summary` next to other formats prints to the console and writes no `sealmark-report.summary.txt`, so the job summary page holds the one-line grade, not the full text.
