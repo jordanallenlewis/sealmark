@@ -5,6 +5,14 @@
 #   BASE HEAD   shas; commits judged are BASE..HEAD (push to a new branch: BASE is empty or all zeros, only HEAD is judged;
 #               push with a BASE that is not in the checkout, i.e. a force-push: every commit reachable from HEAD is judged)
 #   TITLE BODY PR_AUTHOR HEAD_REF   pull_request only
+#   PERSONA_LIST  non-public list of persona names and agent ids (newline or comma separated), from an Actions secret.
+#                 An entry holding a '-', '_' or digit is an id (matched as a token anywhere); any other entry is a name,
+#                 matched only in attribution contexts: "(Name, YYYY-MM", a line starting "Name:", "by Name", a trailing
+#                 "-- Name". Applied to the title, body, commit messages and every ADDED line of BASE..HEAD.
+#                 The list and the matched text are never printed: a finding names the place (file:line), not the name.
+#   IS_FORK       pull_request only; "true" for a fork PR (GitHub gives it no secrets)
+#   Missing list: a push, or a pull request from this repository, dies (exit 2); a fork or dependabot/renovate pull request
+#   (no secrets by design) passes the persona check with a warning, and the push to main judges it after the merge.
 # Fails closed: a git error, a missing sha or an empty range is an error (exit 2), never a pass; so is a pull request whose base
 # is not in the checkout.
 set -u -o pipefail
@@ -34,6 +42,44 @@ scan() { # $1 label, stdin text
   grep -Eiq "$TRAILER" <<< "$t" && bad "$1 has an Agent:/Requested-by:/Co-authored-by:/Claude-Session:/Generated-by: line or a Signed-off-by line naming an agent"
   grep -Eiq "$OTHER" <<< "$t" && bad "$1 credits an AI (Generated with/by Claude, Signed-off-by Claude, claude.ai/code link, noreply@anthropic.com)"
   grep -Fq "$EMOJI" <<< "$t" && bad "$1 carries the robot emoji used as AI credit"
+  persona_scan_text "$1" "$t"
+  return 0
+}
+
+# --- persona names and agent ids (list is non-public, see header) ---
+PERSONA_LIST="${PERSONA_LIST:-}"
+persona_on=0; NAME_CTX=''; ID_RE=''
+entries=$(tr ',\r' '\n\n' <<< "$PERSONA_LIST" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | grep -v '^$' || true)
+if [ -n "$entries" ]; then
+  while IFS= read -r e; do
+    [[ "$e" =~ ^[A-Za-z][A-Za-z0-9_-]*$ ]] || die "PERSONA_LIST has an entry that is not letters, digits, - or _ (entry hidden)"
+    if [[ "$e" =~ [-_0-9] ]]; then
+      ID_RE+="${ID_RE:+|}$e"
+    else
+      NAME_CTX+="${NAME_CTX:+|}$e"
+    fi
+  done <<< "$entries"
+  persona_on=1
+fi
+if [ -n "$NAME_CTX" ]; then
+  N="($NAME_CTX)"
+  # a name only counts in an attribution context; ordinary prose using the same word passes
+  NAME_RE="\\($N,[[:space:]]*[0-9]{4}-[0-9]{2}|^[[:space:]/#*>+-]*$N:([[:space:]]|\$)|(^|[^[:alnum:]_])[Bb]y[[:space:]]+$N([^[:alnum:]_]|\$)|(--|—|–)[[:space:]]*$N[[:space:]]*\$"
+fi
+[ -z "$ID_RE" ] || ID_TOKEN_RE="(^|[^[:alnum:]_-])($ID_RE)([^[:alnum:]_-]|\$)"
+
+persona_hit() { # $1 text; returns 0 on a hit
+  { [ -n "$NAME_CTX" ] && grep -Eq "$NAME_RE" <<< "$1"; } && return 0
+  { [ -n "$ID_RE" ] && grep -Eiq "$ID_TOKEN_RE" <<< "$1"; } && return 0
+  return 1
+}
+persona_scan_text() { # $1 label, $2 text: report the line number only
+  [ "$persona_on" = 1 ] || return 0
+  local i=0 l
+  while IFS= read -r l || [ -n "$l" ]; do
+    i=$((i+1))
+    persona_hit "$l" && bad "$1 line $i carries a persona name or agent id from the non-public list (text hidden)"
+  done <<< "$2"
   return 0
 }
 
@@ -71,6 +117,36 @@ fi
 dep=0
 case "${PR_AUTHOR:-}" in dependabot*|renovate*) dep=1 ;; esac
 case "${HEAD_REF:-}" in dependabot/*|renovate/*) dep=1 ;; esac
+
+# Persona list missing. A push, or a pull request from this repository, fails closed. A fork or dependabot/renovate pull request
+# gets no secrets by design: it is not blocked for that, and the push to main judges the merged change.
+if [ "$persona_on" = 0 ]; then
+  if [ "$EVENT" = pull_request ] && { [ "${IS_FORK:-}" = true ] || [ "$dep" = 1 ]; }; then
+    echo "::warning::attribution-guard: persona list unavailable for this fork/bot pull request; persona names are not checked here (the push to main checks them)"
+  else
+    die "persona list (PERSONA_LIST, the ATTRIBUTION_PERSONAS secret) is empty or missing; refusing to pass without it"
+  fi
+else
+  # every line ADDED by BASE..HEAD (whole tree of HEAD when there is no usable base). Path:line goes to meta, text to body, same line numbers.
+  if [ -n "$BASE" ] && [ "$BASE" != "$ZERO" ] && git rev-parse --verify -q "${BASE}^{commit}" >/dev/null; then dfrom=$BASE; else dfrom=$(git hash-object -t tree /dev/null); fi
+  dtmp=$(mktemp -d) || die "mktemp failed"
+  git -c core.quotepath=off diff -U0 --no-color --no-ext-diff --no-renames --diff-filter=AM "$dfrom" "$HEAD" -- > "$dtmp/diff" || die "git diff $dfrom..$HEAD failed"
+  awk -v meta="$dtmp/meta" -v body="$dtmp/body" '
+    /^\+\+\+ / { f=substr($0,7); if ($0=="+++ /dev/null") f=""; next }
+    /^--- / { next }
+    /^@@ / { match($0,/\+[0-9]+/); ln=substr($0,RSTART+1,RLENGTH-1)+0; next }
+    /^\+/ { print f ":" ln > meta; print substr($0,2) > body; ln++ }
+  ' "$dtmp/diff" || die "cannot read the diff"
+  if [ -s "$dtmp/body" ]; then
+    hits=""
+    if [ -n "$NAME_CTX" ]; then hits+=$(grep -En "$NAME_RE" "$dtmp/body" | cut -d: -f1; true); hits+=$'\n'; fi
+    if [ -n "$ID_RE" ]; then hits+=$(grep -Ein "$ID_TOKEN_RE" "$dtmp/body" | cut -d: -f1; true); fi
+    for h in $(grep -E '^[0-9]+$' <<< "$hits" | sort -un); do
+      bad "added line $(sed -n "${h}p" "$dtmp/meta") carries a persona name or agent id from the non-public list (text hidden)"
+    done
+  fi
+  rm -rf "$dtmp"
+fi
 
 n=0
 for c in $commits; do
