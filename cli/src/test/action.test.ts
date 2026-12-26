@@ -95,15 +95,16 @@ describe("action.yml is a composite action whose inputs, outputs and README agre
     }
   });
 
-  it("setup-node is pinned to the SHA the CLI workflow uses; the other actions say to pin them", () => {
+  it("setup-node is pinned to the SHA the CLI workflow uses; the other actions are pinned to a commit SHA with its version", () => {
     const sha = (text(join(ROOT, ".github", "workflows", "cli.yml")).match(/actions\/setup-node@([0-9a-f]{40})/) ?? [])[1];
     assert.ok(sha, "cli.yml pins setup-node");
     const steps = action.runs.steps;
     assert.equal(steps[0].uses, `actions/setup-node@${sha}`);
     const source = text(join(ACTION_DIR, "action.yml"));
-    const note = "# pin to a commit SHA before relying on this; no network was available to resolve one when this was written";
-    for (const uses of ["github/codeql-action/upload-sarif@v3", "actions/upload-artifact@v4"]) {
-      assert.ok(source.includes(`${note}\n    - uses: ${uses}`), `${uses} must follow the pin-me comment`);
+    for (const name of ["github/codeql-action/upload-sarif", "actions/upload-artifact"]) {
+      const lines = source.split(/\r?\n/).filter((line) => line.includes(`uses: ${name}@`));
+      assert.equal(lines.length, 1, `${name} is used once`);
+      assert.match(lines[0], new RegExp(`^    - uses: ${name}@[0-9a-f]{40} # v\\d+\\.\\d+\\.\\d+$`), `${name} must be a full commit SHA with its version`);
     }
   });
 
