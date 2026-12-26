@@ -195,17 +195,20 @@ function tailOf(child: ChildProcess): () => string {
   return () => buf.trim();
 }
 
-type Probe = { state: "ready" | "answered-badly" | "not-yet" | "fatal"; detail: string };
+/** `cutShort`: the caller's time limit ended the attempt before it had the full wait, so it says nothing about the server. */
+type Probe = { state: "ready" | "answered-badly" | "not-yet" | "fatal"; detail: string; cutShort?: boolean };
+
+const PROBE_MS = 2_000;
 
 /** Codes that waiting will not fix: the URL itself or the certificate is wrong. */
 const FATAL_CODES = new Set(["ENOTFOUND", "EAI_AGAIN", "ERR_INVALID_URL", "DEPTH_ZERO_SELF_SIGNED_CERT", "SELF_SIGNED_CERT_IN_CHAIN", "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "UNABLE_TO_GET_ISSUER_CERT_LOCALLY", "CERT_HAS_EXPIRED", "ERR_TLS_CERT_ALTNAME_INVALID", "ERR_SSL_WRONG_VERSION_NUMBER"]);
 
-async function probe(url: string, limitMs = 2_000, transport: "streamable-http" | "sse" = "streamable-http"): Promise<Probe> {
+async function probe(url: string, limitMs = PROBE_MS, transport: "streamable-http" | "sse" = "streamable-http"): Promise<Probe> {
   // "localhost:8000/mcp" parses as a URL whose scheme is "localhost:"; waiting for it would never end.
   if (!/^https?:\/\//i.test(url)) return { state: "fatal", detail: `${url} is not a valid URL: it must start with http:// or https://` };
   try {
     // Never wait past the caller's own limit: --start-timeout 1 must not take 3 s.
-    const signal = AbortSignal.timeout(Math.max(1, Math.min(2_000, limitMs)));
+    const signal = AbortSignal.timeout(Math.max(1, Math.min(PROBE_MS, limitMs)));
     const r = await fetch(
       url,
       transport === "sse"
@@ -224,7 +227,9 @@ async function probe(url: string, limitMs = 2_000, transport: "streamable-http" 
     const code = err.cause?.code ?? err.code ?? "";
     if (err.name === "TypeError" && /invalid url/i.test(err.message ?? "")) return { state: "fatal", detail: `${url} is not a valid URL` };
     if (FATAL_CODES.has(code)) return { state: "fatal", detail: `${code}: ${err.cause?.message ?? err.message ?? ""}`.trim() };
-    return { state: "not-yet", detail: code || err.name || "no answer" };
+    // An aborted fetch is a DOMException, whose `code` is a number (23): report its name instead.
+    const detail = (typeof code === "string" && code) || err.name || "no answer";
+    return { state: "not-yet", detail, cutShort: err.name === "TimeoutError" && limitMs < PROBE_MS };
   }
 }
 
@@ -233,7 +238,7 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 export async function launchServer(o: LaunchOptions): Promise<LaunchedServer> {
   installExitHook();
   // Something already answering means a stale server (or the wrong port) would be graded instead of the one we start.
-  const before = await probe(o.url, 2_000, o.transport);
+  const before = await probe(o.url, PROBE_MS, o.transport);
   if (before.state === "fatal") throw new LaunchError(`cannot use ${o.url}: ${before.detail}`);
   if (before.state === "ready" || before.state === "answered-badly") {
     throw new LaunchError(`something is already answering at ${o.url} (${before.detail}) before the server was started, so it would be graded instead of yours. Stop it or use another port.`);
@@ -318,6 +323,7 @@ export async function launchServer(o: LaunchOptions): Promise<LaunchedServer> {
   const started = Date.now();
   o.onProgress?.(`starting the server (${o.command}) and waiting for ${o.url} (limit ${Math.round(o.timeoutMs / 1000)} s)`);
   let last = "no answer yet";
+  let answeredBadly = false;
   const fail = async (message: string): Promise<never> => {
     await stop();
     throw new LaunchError(`${message}${tail() ? `. Its last output:\n${tail()}` : "."}`);
@@ -334,7 +340,11 @@ export async function launchServer(o: LaunchOptions): Promise<LaunchedServer> {
       o.onProgress?.(`the server answered (${p.detail}) after ${((Date.now() - started) / 1000).toFixed(1)} s`);
       return handle;
     }
-    last = p.state === "answered-badly" ? `the last answer was ${p.detail}, which is not a working MCP endpoint (check the URL path)` : `the last attempt: ${p.detail}`;
+    // The final attempt often gets only the last moments of the limit; its timeout must not hide an HTTP answer we already have.
+    if (!(p.cutShort && answeredBadly)) {
+      answeredBadly = p.state === "answered-badly";
+      last = answeredBadly ? `the last answer was ${p.detail}, which is not a working MCP endpoint (check the URL path)` : `the last attempt: ${p.detail}`;
+    }
     await sleep(Math.max(0, Math.min(500, o.timeoutMs - (Date.now() - started))));
   }
   return fail(`${o.url} did not answer within ${Math.round(o.timeoutMs / 1000)} s (${last}; raise --start-timeout, or server.start_timeout_sec in sealmark.yaml, if the server is slow to start)`);

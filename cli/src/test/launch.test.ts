@@ -79,6 +79,25 @@ describe("launchServer safety rules", { timeout: 90_000 }, () => {
     );
   });
 
+  it("a probe cut short by the time limit does not replace the HTTP answer the server already gave", async () => {
+    const port = await freePort();
+    // 404 once, then silence: the next probe starts after the retry pause, so less than a full probe of time is left for it.
+    const script = `let n = 0; require("http").createServer((q, s) => { if (n++ === 0) { s.statusCode = 404; s.end("nope"); } }).listen(${port}, "127.0.0.1");`;
+    await assert.rejects(
+      launchServer({ command: process.execPath, args: ["-e", script], env: {}, url: `http://127.0.0.1:${port}/mcp`, timeoutMs: 2_500 }),
+      (e: Error) => e instanceof LaunchError && /the last answer was HTTP 404/.test(e.message),
+    );
+  });
+
+  it("a server that never answers is reported as a timeout, not as a numeric error code", async () => {
+    const port = await freePort();
+    const script = `require("http").createServer(() => {}).listen(${port}, "127.0.0.1");`;
+    await assert.rejects(
+      launchServer({ command: process.execPath, args: ["-e", script], env: {}, url: `http://127.0.0.1:${port}/mcp`, timeoutMs: 1_500 }),
+      (e: Error) => e instanceof LaunchError && /the last attempt: TimeoutError;/.test(e.message),
+    );
+  });
+
   it("a URL that can never work fails at once instead of waiting out the timeout", async () => {
     const t0 = Date.now();
     await assert.rejects(launchServer({ command: process.execPath, args: ["-e", "setInterval(() => {}, 1000)"], env: {}, url: "localhost:8000/mcp", timeoutMs: 30_000 }), (e: Error) => e instanceof LaunchError && /not a valid URL/.test(e.message) && /http:\/\/ or https/.test(e.message));
