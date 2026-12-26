@@ -167,12 +167,12 @@ runs:
         SEALMARK_COMMENT_FILE: ${{ steps.run.outputs.comment }}
       run: node "${{ github.action_path }}/post-comment.mjs"
 
-    - uses: github/codeql-action/upload-sarif@107d1bed955603d0450c957e04541fd3660ec063 # v3.39.7
+    - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
       if: always() && inputs.upload-sarif == 'true' && steps.run.outputs.sarif != ''
       with:
         sarif_file: ${{ steps.run.outputs.sarif }}
 
-    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       if: always() && inputs.artifact == 'true'
       with:
         name: sealmark-report
